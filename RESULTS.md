@@ -1,4 +1,6 @@
-# Results: stock Qiskit against `parline-qiskit` 0.1.0
+# Results for the synthesis plugins: stock Qiskit against `parline-qiskit` 0.1.0
+
+This file covers the synthesis plugins only and is unchanged since 0.1.0. Results for the rewrite stage added in 0.2.0 are in `README.md`.
 
 Qiskit 2.6.3, Python 3.12.3, numpy 2.5.5. The run took about 3.5 minutes on 8 workers.
 
