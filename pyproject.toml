@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parline-qiskit"
+version = "0.1.0"
+description = "Qiskit synthesis plugins that use small circuits from the Parline dictionary (4- and 5-control MCX, modular adders)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["qiskit>=2.6,<3"]
+keywords = ["qiskit", "transpiler", "synthesis", "plugin", "quantum"]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Artem Larionov" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+[project.urls]
+Homepage = "https://github.com/alarionov/parline-qiskit"
+Repository = "https://github.com/alarionov/parline-qiskit"
+Issues = "https://github.com/alarionov/parline-qiskit/issues"
+Dictionary = "https://parline.kmgn.ai/dictionary"
+Changelog = "https://parline.kmgn.ai/changelog"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.entry-points."qiskit.synthesis"]
+"mcx.parline" = "parline_qiskit.plugins:ParlineMCX"
+"ModularAdder.parline" = "parline_qiskit.plugins:ParlineModularAdder"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+parline_qiskit = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
