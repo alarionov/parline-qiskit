@@ -1,4 +1,4 @@
-"""Make the six init methods visible to Qiskit's plugin manager even when the package is run from a source tree
+"""Make the init methods visible to Qiskit's plugin manager even when the package is run from a source tree
 (PYTHONPATH=src) and not installed with its entry points: a throw-away dist-info directory is put on sys.path."""
 import os
 import sys
@@ -11,6 +11,7 @@ INIT = {
     "parline_max": "ParlineMaxInitPassManager",
     "parline_c2pp": "ParlineC2PPInitPassManager",
     "parline_guard": "ParlineGuardInitPassManager",
+    "parline_pauli": "ParlinePauliInitPassManager",
 }
 
 

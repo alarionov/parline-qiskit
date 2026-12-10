@@ -12,7 +12,7 @@ from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 
 import parline_qiskit.rewrite as R
 
-METHODS = ["parline", "parline_relphase", "parline_full", "parline_c2pp", "parline_max", "parline_guard"]
+METHODS = ["parline", "parline_relphase", "parline_full", "parline_c2pp", "parline_max", "parline_guard", "parline_pauli"]
 BASIS = ["cz", "rz", "sx", "x"]
 LINE = [[0, 1], [1, 2], [2, 3], [3, 4]]
 

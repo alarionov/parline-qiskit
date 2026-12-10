@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "parline-qiskit"
-version = "0.2.1"
-description = "Qiskit plugins from Parline: an exact Toffoli rewrite stage that runs before synthesis, and synthesis plugins for small MCX gates and modular adders"
+version = "0.3.0"
+description = "Qiskit plugins from Parline: an exact Toffoli rewrite stage and a guarded Pauli-rotation step that run before synthesis, and synthesis plugins for small MCX gates and modular adders"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["qiskit>=2.6,<3", "numpy"]
@@ -42,6 +42,7 @@ parline_full = "parline_qiskit.rewrite:ParlineFullInitPassManager"
 parline_max = "parline_qiskit.rewrite:ParlineMaxInitPassManager"
 parline_c2pp = "parline_qiskit.rewrite:ParlineC2PPInitPassManager"
 parline_guard = "parline_qiskit.rewrite:ParlineGuardInitPassManager"
+parline_pauli = "parline_qiskit.rewrite:ParlinePauliInitPassManager"
 
 [tool.setuptools.packages.find]
 where = ["src"]

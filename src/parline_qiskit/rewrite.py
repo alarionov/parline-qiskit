@@ -31,7 +31,14 @@ E  ``phase_poly``     (OFF by default) regions of cx/x/swap/diagonal gates are r
 ``coupling_map`` / ``target`` (given by the init-stage plugins from the PassManagerConfig): see ``routed_pp`` of the pass.
 init methods: ``parline`` (A,B), ``parline_relphase`` (+C), ``parline_full`` (+D), ``parline_c2pp`` (+C2, E; the recommended
 unguarded configuration), ``parline_max`` (+E with Toffoli expansion; measured slightly worse), ``parline_guard`` (parline_c2pp kept only
-if the whole nested compilation for this target and seed has fewer two-qubit gates than for the input).
+if the whole nested compilation for this target and seed has fewer two-qubit gates than for the input), ``parline_pauli``
+(parline_c2pp plus step P, below, kept only if its nested compilation is strictly cheaper than plain parline_c2pp's).
+
+P  ``pauli``          (OFF by default; ``pauli="fold"|"synth"``, ``init_method="parline_pauli"``) regions of Clifford gates and rotations
+                      (rz, rx, ry, p, u, t, rzz, rxx, ryy, rzx, cp, crz, crx, cry) are written as Pauli rotations followed by a Clifford,
+                      rotations about equal Paulis are merged when everything between them commutes with the Pauli, and the result is either
+                      the original gate list with fewer rotations (``fold``) or a Rustiq Pauli network plus one synthesised Clifford
+                      (``synth``). See ``pauli.py``. Exact up to a GLOBAL PHASE, which is not preserved.
 
 No network access, nothing is exec'd or eval'd; table circuits are parsed with qiskit.qasm2.
 """
@@ -933,9 +940,12 @@ def _l3_cz(qc: QuantumCircuit) -> int:
 
 
 def _pp_regions(kinds, qsets, maxq):
-    """Maximal convex regions of allowed gates (instruction indices). A gate that is not allowed ends the region on its
-    qubit (one-qubit gate) or seals every region active on its qubits (several qubits). Two regions that both touched a
-    qubit are never merged (a gate between them on that wire would make the union non-convex)."""
+    """Maximal CONVEX regions of allowed gates (instruction indices). A region is convex when no path in the circuit leaves it
+    and comes back, which is what replacing it by one block needs. A gate that is not allowed ends the region on its qubit
+    (one-qubit gate: the qubit becomes "closed" for that region) or seals every region active on its qubits (several
+    qubits). A later allowed gate on a closed qubit would rejoin the region through another qubit with the blocker in
+    between (non-convex), so that region is sealed first and the gate starts or joins another one. Two regions that touched
+    a qubit, or one of whose closed qubits the other touched, are never merged."""
     regs = []
     active = {}
 
@@ -951,6 +961,7 @@ def _pp_regions(kinds, qsets, maxq):
                     continue
                 if len(qs) == 1:
                     del active[q]
+                    regs[r]["closed"].add(q)
                 else:
                     drop(r)
             continue
@@ -959,22 +970,28 @@ def _pp_regions(kinds, qsets, maxq):
             a = active.get(q)
             if a is not None and a not in ids:
                 ids.append(a)
+        for a in [a for a in ids if regs[a]["closed"] & set(qs)]:
+            drop(a)
+            ids.remove(a)
         tot = set(qs)
         for a in ids:
             tot |= regs[a]["qubits"]
-        ok = len(tot) <= maxq and not any(regs[a]["qubits"] & regs[b]["qubits"] for a, b in itertools.combinations(ids, 2))
+        ok = len(tot) <= maxq and not any(
+            regs[a]["qubits"] & regs[b]["qubits"] or regs[a]["closed"] & regs[b]["qubits"] or regs[b]["closed"] & regs[a]["qubits"]
+            for a, b in itertools.combinations(ids, 2))
         if not ok:
             for a in ids:
                 drop(a)
             ids = []
         if not ids:
-            regs.append({"gates": [], "qubits": set(), "sealed": False})
+            regs.append({"gates": [], "qubits": set(), "closed": set(), "sealed": False})
             rid = len(regs) - 1
         else:
             rid = ids[0]
             for a in ids[1:]:
                 regs[rid]["gates"] += regs[a]["gates"]
                 regs[rid]["qubits"] |= regs[a]["qubits"]
+                regs[rid]["closed"] |= regs[a]["closed"]
                 regs[a]["gates"] = []
                 for qq in [x for x, y in active.items() if y == a]:
                     active[qq] = rid
@@ -982,7 +999,52 @@ def _pp_regions(kinds, qsets, maxq):
         regs[rid]["qubits"].update(qs)
         for q in qs:
             active[q] = rid
-    return [sorted(r["gates"]) for r in regs if r["gates"]]
+    out = []
+    for r in regs:
+        if r["gates"]:
+            out.extend(_pp_make_convex(sorted(r["gates"]), qsets))
+    return out
+
+
+def _pp_make_convex(reg, qsets):
+    """Exact convexity: split ``reg`` (sorted instruction indices) into convex parts. A gate outside the region that is both
+    reachable from it and leads back into it (a "violator") makes it non-convex. The gates of the region that depend on a
+    violator are cut off (they form the next candidate), the rest is convex: any path out of it and back in runs through a
+    violator, and everything it reaches back is cut off. Repeated until no violator is left."""
+    parts, cur = [], list(reg)
+    while cur:
+        lo, hi = cur[0], cur[-1]
+        if hi - lo + 1 == len(cur):
+            parts.append(cur)
+            break
+        inr = set(cur)
+        pred = {}
+        last = {}
+        for i in range(lo, hi + 1):
+            pred[i] = [last[q] for q in qsets[i] if q in last]
+            for q in qsets[i]:
+                last[q] = i
+        succ = {i: [] for i in range(lo, hi + 1)}
+        for i, ps in pred.items():
+            for p_ in ps:
+                succ[p_].append(i)
+        desc = {}
+        for i in range(lo, hi + 1):
+            desc[i] = any(p_ in inr or desc[p_] for p_ in pred[i])
+        anc = {}
+        for i in range(hi, lo - 1, -1):
+            anc[i] = any(s_ in inr or anc[s_] for s_ in succ[i])
+        viol = {i for i in range(lo, hi + 1) if i not in inr and desc[i] and anc[i]}
+        if not viol:
+            parts.append(cur)
+            break
+        dv = {}
+        for i in range(lo, hi + 1):
+            dv[i] = any(p_ in viol or dv[p_] for p_ in pred[i])
+        head = [i for i in cur if not dv[i]]
+        cur = [i for i in cur if dv[i]]
+        parts.append(head)
+    return parts
 
 
 def _pp_extract(ops, nq):
@@ -1150,11 +1212,16 @@ def _l3_cz_on(qc: QuantumCircuit, cm) -> int:
                      seed_transpiler=0).count_ops().get("cz", 0)
 
 
-def _step_pp(qc: QuantumCircuit, expand: bool = False, V=None, local_map=None) -> QuantumCircuit:
+def _step_pp(qc: QuantumCircuit, expand: bool = False, V=None, local_map=None, stats=None) -> QuantumCircuit:
     """Phase-polynomial resynthesis. A region of gates that are cx, x, swap or diagonal (t, s, z, rz, p, cz, cp, ccz ...) is
     U|x> = e^{i phi(x)} |A x + b> with phi a phase polynomial over parities of x. It is rebuilt with Qiskit's GraySynth
     (synth_cnot_phase_aam) plus a PMH linear map, and kept only when its weighted cz count is lower than the region's.
-    Exact (Operator-equal up to a tracked global phase)."""
+    Exact (Operator-equal up to a tracked global phase). ``stats`` (a dict, optional) receives the counts pp_regions, pp_replaced
+    and, as errors that are never silent, pp_synth_errors (extraction/synthesis of a region raised) and pp_nonconvex (the DAG
+    refused a region as non-convex; the regions are built convex, so this should stay 0)."""
+    st = stats if stats is not None else {}
+    for k in ("pp_regions", "pp_replaced", "pp_synth_errors", "pp_nonconvex"):
+        st.setdefault(k, 0)
     if expand:
         qc = _pp_expand(qc, V)
     data = list(qc.data)
@@ -1170,12 +1237,15 @@ def _step_pp(qc: QuantumCircuit, expand: bool = False, V=None, local_map=None) -
         n2 = sum(1 for i in reg if len(qsets[i]) == 2)
         if n2 < PP_MIN_2Q:
             continue
+        st["pp_regions"] += 1
         qs = sorted({q for i in reg for q in qsets[i]})
         pos = {q: i for i, q in enumerate(qs)}
         try:
             par, v, c, gp = _pp_extract([(data[i].operation, tuple(pos[q] for q in qsets[i])) for i in reg], len(qs))
             new = _pp_synth(len(qs), par, v, c, gp)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            st["pp_synth_errors"] += 1
+            st.setdefault("pp_error_samples", []).append(f"{type(e).__name__}: {e}"[:120])
             continue
         # accept test: cz count of both versions compiled alone at level 3, all-to-all or (routed targets, local_map given)
         # on a connected piece of the real coupling map of the region's width
@@ -1204,8 +1274,11 @@ def _step_pp(qc: QuantumCircuit, expand: bool = False, V=None, local_map=None) -
         wmap = {qc.qubits[q]: j for j, q in enumerate(qs)}
         try:
             node = dag.replace_block_with_op(block, new.to_instruction(), wmap, cycle_check=True)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            st["pp_nonconvex"] += 1
+            st.setdefault("pp_error_samples", []).append(f"{type(e).__name__}: {e}"[:120])
             continue
+        st["pp_replaced"] += 1
         sub = c2d(new)
         dag.substitute_node_with_dag(node, sub)
         if V is not None:
@@ -1504,14 +1577,20 @@ class ParlineToffoliRewrite(TransformationPass):
         resynth: step D (off by default): replace 3-qubit blocks found in data/block_table.json (see _step_d).
         expand_user_gates: first inline user-defined gates (QASM `gate ...`) so the steps can see the Toffolis in them
             (default True; exact, library gates are not touched).
+        pauli: step P (off by default), ``"fold"`` or ``"synth"``: rewrite regions of Clifford gates and rotations as Pauli rotations, merge
+            rotations about equal Paulis and (``"synth"``) resynthesise them; see ``pauli.py``. Exact up to a global phase, which is NOT
+            preserved. Unguarded: it can make the compiled circuit larger; ``init_method="parline_pauli"`` keeps it only when it compiles cheaper.
     """
 
     def __init__(self, cancel: bool = True, table: bool = True, relative_phase: bool = False,
                  table_path: str | None = None, min_3q: int = 1, expand_user_gates: bool = True,
                  resynth: bool = False, block_table_path: str | None = None, relphase_chain: bool = False,
                  phase_poly: bool = False, pp_expand: bool = False, verify: bool = False, strict: bool = True,
-                 coupling_map=None, target=None, routed_pp: str = "ignore"):
+                 coupling_map=None, target=None, routed_pp: str = "ignore", pauli: str | None = None):
         super().__init__()
+        if pauli not in (None, "fold", "synth"):
+            raise ValueError("pauli must be None, 'fold' or 'synth'")
+        self.pauli = pauli
         if routed_pp not in ("skip", "local", "ignore"):
             raise ValueError("routed_pp must be 'skip', 'local' or 'ignore'")
         self.routed_pp = routed_pp
@@ -1554,10 +1633,16 @@ class ParlineToffoliRewrite(TransformationPass):
                 qc = _step_d(qc, tab, max_q=4, V=V)
             if active > 3:
                 qc = _step_d(qc, tab, max_q=3, V=V)
+        pp_stats = {}
         if self.phase_poly and not (self._cmap is not None and self.routed_pp == "skip"):
             qc = _step_pp(qc, expand=self.pp_expand, V=V,
-                          local_map=self._cmap if self.routed_pp == "local" else None)
-        self.stats = {"n_before": before, "n_after_a": a_n, "n_after_b": b_n, "n_after": len(qc.data)}
+                          local_map=self._cmap if self.routed_pp == "local" else None, stats=pp_stats)
+        pauli_stats = {}
+        if self.pauli:
+            from . import pauli as _pauli
+            qc = _pauli.rewrite(qc, self.pauli, stats=pauli_stats, V=V)
+        self.stats = {"n_before": before, "n_after_a": a_n, "n_after_b": b_n, "n_after": len(qc.data), **pp_stats,
+                      **({"pauli": pauli_stats} if self.pauli else {})}
         return circuit_to_dag(qc)
 
 
@@ -1566,7 +1651,7 @@ def optimize(circuit: QuantumCircuit, cancel: bool = True, table: bool = True, r
              expand_user_gates: bool = True, resynth: bool = False,
              block_table_path: str | None = None, relphase_chain: bool = False,
              phase_poly: bool = False, pp_expand: bool = False, verify: bool = False, coupling_map=None, target=None,
-             routed_pp: str = "ignore") -> QuantumCircuit:
+             routed_pp: str = "ignore", pauli: str | None = None) -> QuantumCircuit:
     """Return `circuit` rewritten by ParlineToffoliRewrite (unitary unchanged, global phase included).
     ``verify=True`` checks every rewrite exactly on its own window (see ``verify.py``) and raises
     RewriteVerificationError if one is wrong; use ``optimize_verified`` to also get the report."""
@@ -1574,7 +1659,7 @@ def optimize(circuit: QuantumCircuit, cancel: bool = True, table: bool = True, r
                              min_3q=min_3q, expand_user_gates=expand_user_gates, resynth=resynth,
                              block_table_path=block_table_path, relphase_chain=relphase_chain, phase_poly=phase_poly,
                              pp_expand=pp_expand, verify=verify, coupling_map=coupling_map, target=target,
-                             routed_pp=routed_pp)[0]
+                             routed_pp=routed_pp, pauli=pauli)[0]
 
 
 def optimize_verified(circuit: QuantumCircuit, verify: bool = True, **flags):
@@ -1781,4 +1866,209 @@ class ParlineGuardInitPassManager(ParlineInitPassManager):
     def pass_manager(self, pass_manager_config, optimization_level=None):
         init = _default_init(pass_manager_config, optimization_level)
         head = PassManager([_GuardedRewrite(pass_manager_config, optimization_level, **self._kwargs)])
+        return head if init is None else head + init
+
+
+class _PauliGuardedRewrite(_GuardedRewrite):
+    """Step P with a whole-circuit acceptance test, built on ``_GuardedRewrite`` (same nested pipeline, same argument forwarding, same
+    decline path). Candidates, in order: ``input`` (the circuit as given: stock), ``base`` (the parline_c2pp rewrite), then for each variant in
+    ``variants`` the base circuit rewritten by ``pauli.rewrite`` ('fold'/'synth'/'synthc'/'gsynth' on the base circuit; 'yfold'/'ysynth'/'ygsynth' on the base circuit after
+    Qiskit's own expansion of three-qubit gates, so Toffolis appear as Clifford+T). 'synth' is Rustiq, 'gsynth' our own greedy synthesiser
+    (``greedy.py``), 'synthc' Rustiq in chunks (not in the default list: it costs the most time).
+    The default list is ``VARIANTS``; the environment variable PAULI_EXTRA_VARIANTS ("synthc,...")
+    appends further variants. Every candidate is compiled with the rest of the preset
+    pipeline (same level, target, seed as the outer call) and the one with the fewest two-qubit gates is handed on; a candidate replaces an
+    earlier one only if it is strictly cheaper. With ``seed_transpiler`` set the result is therefore never worse than stock and never worse than
+    parline_c2pp for this call (same guarantee and the same limits as ``parline_guard``). When the nested pipeline cannot be the outer one the
+    pass declines and returns the input.
+    Cost limits (a candidate that exceeds one is skipped and recorded in ``self.skipped``; the input and base candidates are never skipped):
+    ``MAX_GATES`` (no Pauli candidate when the base circuit has more gates), ``GROWTH`` (a candidate with more than GROWTH times the gates of its
+    source, plus 500, is not compiled), a deterministic work limit ``WORK_FACTOR * (gates of the input) + WORK_FLOOR`` on the gates handed to the nested
+    compiles (it depends on the circuits only, not on the machine), and, as a generous safety net only, a wall-clock budget
+    ``BUDGET_FACTOR * (time of the nested compile of the input) + BUDGET_FLOOR`` seconds on everything spent so far: no further candidate is generated or compiled once it is exceeded. A compile that has started is not interrupted.
+    Global phase: exact for fold candidates (booked analytically), for synth candidates when each region has at most ``pauli.PHASE_MAX_QUBITS``
+    qubits; ``self.phase_exact`` is False when a chosen candidate's phase could not be restored (then equal only up to a global phase)."""
+
+    VARIANTS = ("yfold", "gsynth", "ygsynth", "synth", "ysynth")
+    MAX_GATES = 60000
+    GROWTH = 6
+    # Deterministic work limit: a Pauli candidate is generated and compiled only while the gates handed to the nested compiles so far (input, base and
+    # the earlier candidates) plus the candidate's gates stay within WORK_FACTOR * (gates of the input) + WORK_FLOOR. It depends on the circuits only,
+    # not on the machine load. The wall-clock budget below is kept as a generous safety net only (it can still make a result load-dependent when a
+    # compile is extremely slow); set WORK_FACTOR to None to switch the deterministic rule off.
+    WORK_FACTOR = 30.0
+    WORK_FLOOR = 5000
+    BUDGET_FACTOR = 40.0
+    BUDGET_FLOOR = 300.0
+    MAX_ROTATIONS = 4000
+    # Pruning (deterministic: it depends on the circuits and their compiled counts only, never on the clock). PRUNE=False (or the environment variable
+    # PARLINE_PAULI_PRUNE=0) restores the unpruned behaviour for comparison. Rules, each recorded in ``self.pruned`` as (candidate, reason):
+    #   y-same   the unrolled circuit equals the base circuit (no three-qubit gate was expanded) and the plain twin of a y-variant (gsynth for ygsynth,
+    #            synth for ysynth) is in the list before it: it would regenerate the circuit of its twin, so it is not generated (exact: the result is
+    #            the same). yfold has no plain twin in the default list, so it always runs;
+    #   ysynth   the second Rustiq candidate runs only when the y-family is leading, i.e. ``ygsynth`` compiled strictly cheaper than input, base and yfold;
+    #   raw      a candidate whose raw two-qubit count exceeds ``RAW_FACTOR`` times the cheapest compiled count so far is not compiled (None: rule off).
+    # The deferred per-region phase of synth candidates (``pauli.finish_phase``) is computed for the kept candidate only (exact, a pure speed-up).
+    PRUNE = True
+    RAW_FACTOR = None
+
+    def __init__(self, pass_manager_config, optimization_level, variants=None, prune=None, **flags):
+        super().__init__(pass_manager_config, optimization_level, **flags)
+        if prune is None:
+            import os
+            prune = self.PRUNE and os.environ.get("PARLINE_PAULI_PRUNE", "1") != "0"
+        self.prune = bool(prune)
+        self.pruned = []              # [(candidate, reason)] rule-based skips (see PRUNE)
+        self.raw = {}                 # candidate -> raw two-qubit gate count (diagnostics)
+        if variants is not None:
+            self.variants = tuple(variants)
+        else:       # PAULI_EXTRA_VARIANTS="gsynth,ygsynth": extra candidates appended (default none: results unchanged)
+            import os
+            extra = tuple(v.strip() for v in os.environ.get("PAULI_EXTRA_VARIANTS", "").split(",") if v.strip())
+            self.variants = self.VARIANTS + extra
+        self.candidates = None        # [(name, two-qubit count or None, seconds)]
+        self.skipped = []             # [(candidate, reason)]
+        self.phase_exact = None
+        self.errors = []
+        self.stats = {}
+
+    def _unrolled(self, qc):
+        """``qc`` after Qiskit's own expansion of three-qubit-and-larger gates (the first two stages of the init stage: UnitarySynthesis and
+        HighLevelSynthesis with min_qubits=3, built from the PassManagerConfig like ``generate_unroll_3q`` does). Nothing else of the init stage
+        is run: ElidePermutations would move a qubit permutation into the layout, where this circuit-to-circuit step cannot carry it."""
+        from qiskit.transpiler.preset_passmanagers.common import generate_unroll_3q
+        c = self.cfg
+        kw = dict(target=getattr(c, "target", None), basis_gates=getattr(c, "basis_gates", None),
+                  approximation_degree=getattr(c, "approximation_degree", 1.0), unitary_synthesis_method=getattr(c, "unitary_synthesis_method", None) or "default",
+                  unitary_synthesis_plugin_config=getattr(c, "unitary_synthesis_plugin_config", None), hls_config=getattr(c, "hls_config", None),
+                  qubits_initially_zero=getattr(c, "qubits_initially_zero", True), optimization_level=self.level if self.level is not None else 2)
+        return generate_unroll_3q(**kw).run(qc)
+
+    def run(self, dag):
+        import time
+        from . import pauli as _pauli
+        qc = dag_to_circuit(dag, copy_operations=False)
+        self.nested_seed = None
+        self.counts = None
+        self.errors, self.skipped, self.pruned, self.raw = [], [], [], {}
+        self.phase_exact = True
+        t_start = time.time()
+        base = optimize(qc, coupling_map=getattr(self.cfg, "coupling_map", None), target=getattr(self.cfg, "target", None), **self.flags)
+        t_base = round(time.time() - t_start, 3)
+        gen_s = {}                          # diagnostics only: seconds spent generating each candidate (not the nested compile)
+        self.chosen = "input"
+        pm = self._inner()
+        if self.dropped:                    # the nested pipeline would not be the outer one: no honest comparison, so stock
+            self.chosen = "declined"
+            return dag
+        cands = [("input", qc, True, [])]       # (name, circuit, phase exact, pending per-region phases)
+        if base != qc:
+            cands.append(("base", base, True, []))
+        counts = []
+
+        def compile_(name, c):
+            t0 = time.time()
+            try:
+                k = _count_2q(pm.run(c))
+            except Exception as ex:
+                if name in ("input", "base"):
+                    raise
+                self.errors.append((name, type(ex).__name__ + ": " + str(ex)[:120]))
+                k = None
+            counts.append((name, k, round(time.time() - t0, 3)))
+            return time.time() - t0
+        t_in = compile_("input", qc)
+        for name, c, _, _ in cands[1:]:
+            compile_(name, c)
+        limit = self.BUDGET_FACTOR * t_in + self.BUDGET_FLOOR
+        work = len(qc.data) + (len(base.data) if base != qc else 0)      # gates handed to the nested compiles so far
+        work_limit = None if self.WORK_FACTOR is None else self.WORK_FACTOR * len(qc.data) + self.WORK_FLOOR
+        init = None
+        for v in self.variants:
+            spent = time.time() - t_start
+            if len(base.data) > self.MAX_GATES:
+                self.skipped.append((v, f"base circuit has {len(base.data)} gates (limit {self.MAX_GATES})"))
+                continue
+            if spent > limit:
+                self.skipped.append((v, f"time budget: {spent:.1f}s spent, limit {limit:.1f}s"))
+                continue
+            if self.prune and v == "ysynth" and "ygsynth" in self.variants[:self.variants.index(v)]:
+                cd = dict((n, k) for n, k, _ in counts)
+                others = [cd[n] for n in ("input", "base", "yfold") if cd.get(n) is not None]
+                if cd.get("ygsynth") is None or cd["ygsynth"] >= min(others):
+                    self.pruned.append((v, "ygsynth is not strictly cheaper than input, base and yfold" if cd.get("ygsynth") is not None else "no ygsynth candidate"))
+                    continue
+            try:
+                src = base
+                if v.startswith("y"):
+                    if init is None:
+                        init = self._unrolled(base)
+                    if self.prune and v[1:] in self.variants[:self.variants.index(v)] and init == base:
+                        self.pruned.append((v, "y-same: unrolled circuit equals the base circuit"))
+                        continue
+                    src = init
+                    if len(src.data) > self.MAX_GATES:
+                        self.skipped.append((v, f"unrolled circuit has {len(src.data)} gates (limit {self.MAX_GATES})"))
+                        continue
+                st = {}
+                t_g = time.time()
+                c = _pauli.rewrite(src, v[1:] if v.startswith("y") else v, stats=st, max_rotations=self.MAX_ROTATIONS, defer_phase=self.prune)
+                gen_s[v] = round(time.time() - t_g, 3)
+                self.skipped.extend((v, r) for r in st.get("skipped", []))
+                if c is src:
+                    continue                # nothing changed
+                if any(c == o for _, o, _, _ in cands):
+                    continue
+                if len(c.data) > self.GROWTH * len(src.data) + 500:
+                    self.skipped.append((v, f"candidate has {len(c.data)} gates, source {len(src.data)} (growth limit {self.GROWTH}x)"))
+                    continue
+                if work_limit is not None and work + len(c.data) > work_limit:
+                    self.skipped.append((v, f"work limit: {work} + {len(c.data)} gates against {work_limit:.0f}"))
+                    continue
+                if time.time() - t_start > limit:
+                    self.skipped.append((v, f"time budget after generation: {time.time() - t_start:.1f}s, limit {limit:.1f}s"))
+                    continue
+                self.raw[v] = c.num_nonlocal_gates()
+                if self.prune and self.RAW_FACTOR is not None:
+                    ks = [k for _, k, _ in counts if k is not None]
+                    if ks and self.raw[v] > self.RAW_FACTOR * min(ks):
+                        self.pruned.append((v, f"raw: {self.raw[v]} two-qubit gates against best compiled {min(ks)} (factor {self.RAW_FACTOR})"))
+                        continue
+                cands.append((v, c, bool(st.get("phase_exact", True)), st.get("pending_phase") or []))
+                work += len(c.data)
+                compile_(v, c)
+            except Exception as ex:         # a failed candidate is dropped, never the input or base
+                self.errors.append((v, type(ex).__name__ + ": " + str(ex)[:120]))
+        self.candidates = counts
+        best = 0
+        for i, (name, k, _) in enumerate(counts):
+            if k is not None and k < counts[best][1]:
+                best = i
+        name, out, exact, pend = cands[best]
+        if pend:
+            out, ok = _pauli.finish_phase(out, pend)
+            exact = exact and ok
+        self.chosen = name
+        self.counts = (counts[0][1], counts[best][1])
+        self.phase_exact = exact
+        self.stats = dict(chosen=name, candidates=counts, skipped=list(self.skipped), errors=list(self.errors), phase_exact=exact,
+                          seconds=round(time.time() - t_start, 3), nested_budget=round(limit, 2),
+                          t_base=t_base, t_gen=gen_s, pruned=list(self.pruned), raw=dict(self.raw))
+        if out is qc:
+            return dag
+        return circuit_to_dag(out)
+
+
+class ParlinePauliInitPassManager(ParlineInitPassManager):
+    """init_method="parline_pauli": parline_c2pp plus step P (Pauli-rotation regions, ``pauli.py``). The input, the plain parline_c2pp rewrite
+    and the Pauli candidates are all compiled with the rest of the pipeline and the strictly cheapest wins (ties go to the earlier one: input,
+    then parline_c2pp); with ``seed_transpiler`` set the result is never worse than stock nor than parline_c2pp for this call, see
+    ``_PauliGuardedRewrite`` (also for the cost limits). Off by default: the other init methods are unchanged. Exact; the global phase is restored for
+    fold candidates always and for synth candidates when each region has at most 16 qubits (``phase_exact`` says), otherwise only up to a global phase."""
+
+    _kwargs = ParlineC2PPInitPassManager._kwargs
+
+    def pass_manager(self, pass_manager_config, optimization_level=None):
+        init = _default_init(pass_manager_config, optimization_level)
+        head = PassManager([_PauliGuardedRewrite(pass_manager_config, optimization_level, **self._kwargs)])
         return head if init is None else head + init

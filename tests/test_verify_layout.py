@@ -155,9 +155,9 @@ def _pp_calls(monkeypatch, **kw):
     calls = []
     orig = rw._step_pp
 
-    def spy(qc, expand=False, V=None, local_map=None):
+    def spy(qc, expand=False, V=None, local_map=None, **extra):
         calls.append(local_map)
-        return orig(qc, expand=expand, V=V, local_map=local_map)
+        return orig(qc, expand=expand, V=V, local_map=local_map, **extra)
     monkeypatch.setattr(rw, "_step_pp", spy)
     qc = QuantumCircuit(5)
     qc.ccx(0, 1, 2)

@@ -177,6 +177,34 @@ saving (development suite 17.5% to 16.8%, held-out 3.1% to 1.6%) and `"local"` l
 - Inverse cancellation is Qiskit's own `CommutativeInverseCancellation`, run earlier than Qiskit runs it.
 - The tables in `data/` come from small circuits found by a search over unitaries and checked at load time.
 
+## Pauli-rotation step (`parline_pauli`, since 0.3)
+
+```python
+from qiskit import transpile
+out = transpile(circuit, backend, optimization_level=3, init_method="parline_pauli", seed_transpiler=0)
+```
+
+`parline_pauli` does what `parline_c2pp` does and then looks at regions made of Clifford gates and rotations (rz, rx, ry, p, t, rzz, cp and
+similar). In such a region every rotation is a rotation about a Pauli string. The step
+
+- merges rotations about the same Pauli string when everything between them commutes with it,
+- re-synthesises the remaining rotations as a Pauli network, once with Qiskit's Rustiq synthesis and once with a greedy synthesiser of its
+  own (`parline_qiskit/greedy.py`),
+- does the same after Qiskit's expansion of three-qubit gates, so that Toffoli gates take part as Clifford+T.
+
+Each candidate, the plain `parline_c2pp` rewrite and the unchanged input are compiled with the rest of the pipeline for the target, level
+and seed of the call. The one with the fewest two-qubit gates is handed on; a candidate replaces an earlier one only if it is strictly
+cheaper.
+
+- **Guarantee.** The same as for `parline_guard`, under the same condition: with `seed_transpiler` set, the result for that call has at
+  most as many two-qubit gates as stock and as `parline_c2pp`. Without a seed it is not strict.
+- **Exactness.** Merged-rotation candidates keep the global phase. Re-synthesised candidates keep it when each region has at most 16
+  qubits; above that the result is equal up to a global phase only.
+- **Cost.** It is slower to compile than 0.2.1: every candidate costs one more compilation, so expect several times the compile time of
+  `parline_guard`. Limits on circuit size and on the work handed to the nested compilations are deterministic; above them a candidate is
+  skipped and the result falls back to a cheaper method's output, never to something worse than the input.
+- **Status.** New in this release and off unless asked for. The other init methods are unchanged.
+
 ## Synthesis plugins (since 0.1)
 
 - `mcx.parline`: X with 4 or 5 controls, when the gate has no spare qubit.
@@ -276,8 +304,8 @@ New circuits arrive with new package releases. Nothing is fetched at run time. P
 
 ## Limits and status
 
-- Version 0.2.1. Alpha. Tested with Qiskit 2.6.3 and Python 3.12 only. 390 tests (6 of them need the Parline project and are skipped here).
-  The full suite takes about three minutes.
+- Version 0.3.0. Alpha. Tested with Qiskit 2.6.3 and Python 3.12 only. 658 tests (6 of them need the Parline project and are skipped here).
+  The full suite takes about four minutes.
 - The rewrite stage is checked numerically (1e-9) per rewrite in verify mode. The dictionary circuits are checked numerically (about 1e-13).
   Neither is a symbolic proof, and no circuit is proved optimal.
 - The 3-bit adder is approximate (deviation about 1e-8) and off by default.

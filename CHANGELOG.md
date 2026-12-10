@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 (10 December 2026)
+
+Added
+- Init-stage method `parline_pauli`: `parline_c2pp` followed by a step on Pauli-rotation regions (modules `pauli.py` and `greedy.py`).
+  Rotations about the same Pauli string are merged; the rest is re-synthesised as a Pauli network, by Qiskit's Rustiq synthesis and by a
+  greedy synthesiser of our own. The input, the `parline_c2pp` rewrite and each candidate are compiled with the rest of the pipeline and the
+  strictly cheapest is kept, so with `seed_transpiler` set the result is never worse than stock or `parline_c2pp` for that call.
+- Deterministic limits on the work of the nested compilations; a candidate over the limit is skipped.
+
+Notes
+- `parline_pauli` is slower to compile than the methods of 0.2.1.
+- The other init methods and the synthesis plugins are unchanged.
+
 ## 0.2.1 (10 December 2026)
 
 Fixed
