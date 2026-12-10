@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1 (10 December 2026)
+
+Fixed
+- `parline_guard` treats a `generate_preset_pass_manager` wrapper with a `**kwargs` signature as accepting every argument. Before, such
+  a wrapper made the guard drop the target and the seed from its inner compiles, and the result could be worse than stock.
+- `parline_guard` declines (returns the input unchanged, `chosen="declined"`) when an essential argument cannot be forwarded to its
+  inner compiles. It records the two-qubit counts it compared (`counts`) and the arguments it could not forward (`dropped`).
+
+Documentation
+- The guarantee of `parline_guard` is stated with its condition: it is strict when `seed_transpiler` is set, and not strict without a seed.
+- Measured on heavy-hex through `transpile()` with a seed: worse than stock on 0 of 1002 circuit-seed runs (453 on a second set of 151
+  unseen circuits, 549 on 183 circuits of the first set).
+
 ## 0.2.0 (9 December 2026)
 
 Added

@@ -105,10 +105,10 @@ def test_plugins_discoverable():
 
 def test_version():
     import re
-    assert parline_qiskit.__version__ == "0.2.0"
+    assert parline_qiskit.__version__ == "0.2.1"
     toml = pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml"
     if toml.exists():       # absent when the tests run against an installed wheel
-        assert re.search(r'^version = "0\.2\.0"$', toml.read_text(), re.M)
+        assert re.search(r'^version = "0\.2\.1"$', toml.read_text(), re.M)
 
 
 # ---------------------------------------------------------------- transpile equals default

@@ -27,7 +27,7 @@ Needs Python 3.10 or newer (only 3.12 was tested) and Qiskit 2.6 or newer, below
 The gain sits in few families: seven of the 22 families gained nothing. The pass was tuned on 41 development circuits,
 where it saved 29%. That figure is from circuits the pass was tuned on and is not what to expect on new circuits.
 On a routed target (27-qubit heavy-hex) the held-out saving is 3.1% for `parline_c2pp`, with 24 of 183 circuits worse at the best of three seeds,
-and 3.4% with no circuit worse for `parline_guard`; use `parline_guard` on routed targets.
+and 3.4% with no circuit worse for `parline_guard` when `seed_transpiler` is set; use `parline_guard` on routed targets.
 
 Qiskit expands each Toffoli (`ccx`) on its own at the start of `transpile`. This package adds a rewrite step
 that runs before that expansion and sees the Toffolis as they are. Every rewrite is exact: the unitary stays
@@ -88,6 +88,11 @@ Each guarantee below is stated as exactly as it is established.
   Without `seed_transpiler` the guard draws one seed and uses it for both nested compilations, so the comparison is fair, but the outer
   compilation that follows draws its own seed. The guarantee is then only "fewer two-qubit gates on the seed that was drawn". Set `seed_transpiler` if you want the guarantee.
   Measured through the real `transpile()` call: 0 worse of 183 held-out circuits at each of seeds 0, 1, 2 (549 runs) and 0 of 41 development circuits (123 runs).
+  The guarantee is strict only when `seed_transpiler` is set: the result is then exactly the stock result or the better rewrite. Without a seed the two
+  nested compilations are independent random runs of the same pipeline, so the guarantee does not hold strictly.
+  If the guard cannot pass an essential argument (target, coupling map, basis gates, seed, layout, routing or translation method, or HLS config) on to its inner compiles, it
+  declines: it falls back to the stock pipeline and returns the input unchanged. A wrapper around `generate_preset_pass_manager` that takes `**kwargs` counts as accepting every argument.
+  Measured on heavy-hex through `transpile()` with a seed: worse than stock on 0 of 1002 circuit-seed runs (453 on a second set of 151 unseen circuits, 549 on 183 circuits of the first set).
 
 ### Verify mode
 
@@ -271,7 +276,7 @@ New circuits arrive with new package releases. Nothing is fetched at run time. P
 
 ## Limits and status
 
-- Version 0.2.0. Alpha. Tested with Qiskit 2.6.3 and Python 3.12 only. 385 tests (6 of them need the Parline project and are skipped here).
+- Version 0.2.1. Alpha. Tested with Qiskit 2.6.3 and Python 3.12 only. 390 tests (6 of them need the Parline project and are skipped here).
   The full suite takes about three minutes.
 - The rewrite stage is checked numerically (1e-9) per rewrite in verify mode. The dictionary circuits are checked numerically (about 1e-13).
   Neither is a symbolic proof, and no circuit is proved optimal.

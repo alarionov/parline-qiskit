@@ -1602,7 +1602,7 @@ def optimize_safe(circuit: QuantumCircuit, basis_gates=None, coupling_map=None, 
     compiled circuit. The same guarantee, with the same cost, is available inside a transpile call as the init method
     ``parline_guard`` (it rebuilds the rest of the preset pipeline from the PassManagerConfig and runs it on both versions).
     Neither guards a different seed, level or target than the one given; with ``seed_transpiler=None`` the two compilations use
-    different random seeds and the comparison is not a guarantee."""
+    different random seeds and the comparison is not a guarantee. The guarantee is strict only when the seed is set."""
     from qiskit import transpile
     cand = optimize(circuit, **({"coupling_map": coupling_map} if coupling_map is not None else {}), **flags)
     if cand is circuit:
@@ -1637,9 +1637,21 @@ _NESTED_FIELDS = ("initial_layout", "layout_method", "routing_method", "translat
 
 
 def _accepted_by_generate_preset():
+    """Names the installed ``generate_preset_pass_manager`` accepts, or None when it takes ``**kwargs`` (any wrapper, e.g. a
+    test harness, then receives everything: a ``(*a, **k)`` wrapper used to make this return {'a', 'k'} and every keyword,
+    target and seed included, was silently filtered out of the nested pipeline)."""
     import inspect
     from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
-    return set(inspect.signature(generate_preset_pass_manager).parameters)
+    params = inspect.signature(generate_preset_pass_manager).parameters
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return None
+    return set(params)
+
+
+# Config fields without which the nested compilation is not the outer one: when the outer call has them (non-None) and the
+# installed function cannot take them, the guard declines (returns the input unchanged) instead of comparing the wrong thing.
+_ESSENTIAL = ("target", "basis_gates", "coupling_map", "seed_transpiler", "initial_layout", "layout_method", "routing_method",
+              "translation_method", "hls_config")
 
 
 class _GuardedRewrite(TransformationPass):
@@ -1660,6 +1672,8 @@ class _GuardedRewrite(TransformationPass):
         self.chosen = None
         self.nested_seed = None
         self.nested_kwargs = None
+        self.counts = None            # (two-qubit count of the input, of the rewrite) from the nested compilations
+        self.dropped = ()             # essential config fields the installed Qiskit cannot take (guard then declines)
 
     def _inner(self):
         from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
@@ -1681,20 +1695,28 @@ class _GuardedRewrite(TransformationPass):
                 self.nested_seed = random.SystemRandom().randrange(2 ** 31)
             seed = self.nested_seed
         kw["seed_transpiler"] = seed
-        kw = {k: v for k, v in kw.items() if k in ok}
+        if ok is not None:
+            kw = {k: v for k, v in kw.items() if k in ok}
+        self.dropped = tuple(f for f in _ESSENTIAL if getattr(c, f, None) is not None and f not in kw
+                             and not (f in ("basis_gates", "coupling_map") and "target" in kw))
         self.nested_kwargs = kw
         return generate_preset_pass_manager(self.level if self.level is not None else 2, **kw)
 
     def run(self, dag):
         qc = dag_to_circuit(dag, copy_operations=False)
         self.nested_seed = None             # a new seed is drawn per run when the caller gave none
+        self.counts = None
         cand = optimize(qc, coupling_map=getattr(self.cfg, "coupling_map", None), target=getattr(self.cfg, "target", None),
                         **self.flags)
         if cand.count_ops() == qc.count_ops() and len(cand.data) == len(qc.data):
             self.chosen = "input"
             return dag
         pm = self._inner()
+        if self.dropped:                    # the nested pipeline would not be the outer one: no honest comparison, so stock
+            self.chosen = "declined"
+            return dag
         a, b = _count_2q(pm.run(qc)), _count_2q(pm.run(cand))
+        self.counts = (a, b)
         self.chosen = "rewrite" if b < a else "input"
         return circuit_to_dag(cand) if b < a else dag
 
@@ -1747,8 +1769,12 @@ class ParlineGuardInitPassManager(ParlineInitPassManager):
     than stock in two-qubit gate count (the nested compilations are the same deterministic pipeline as the outer one).
     Without ``seed_transpiler``: one seed is drawn and used for both nested compilations (a fair comparison), but the outer
     compilation draws its own, so only "better on the drawn seed" holds, not "better on the seed that is used".
+    The guarantee is strict only with ``seed_transpiler`` set; without it the two nested compilations are independent random
+    runs and it does not hold strictly. When an essential argument (target, coupling map, basis gates, seed, layout, routing or
+    translation method, HLS config) cannot be passed on to the nested compilations, the guard declines (``chosen == "declined"``)
+    and the stock pipeline runs on the input.
     Costs two extra compilations. The nested pipeline gets every PassManagerConfig field that the installed
-    ``generate_preset_pass_manager`` accepts (see ``_NESTED_FIELDS``), except scheduling."""
+    ``generate_preset_pass_manager`` accepts (see ``_NESTED_FIELDS``; a ``**kwargs`` signature accepts all), except scheduling."""
 
     _kwargs = ParlineC2PPInitPassManager._kwargs
 

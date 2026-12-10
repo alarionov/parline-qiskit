@@ -159,13 +159,79 @@ def test_guard_unseeded_uses_one_seed_for_both_nested_compilations(guards):
     assert len(calls) == 2 and calls[0][0] is not calls[1][0]
 
 
-def test_guard_signature_filter_drops_unknown_fields(monkeypatch):
-    """If the installed Qiskit's function lacks a field (here: seed_transpiler), it is dropped instead of raising."""
+def test_guard_declines_when_an_essential_field_cannot_be_forwarded(monkeypatch):
+    """If the installed Qiskit's function lacks a field that the outer call set (here: seed_transpiler), the nested compile
+    would not be the outer one; the guard declines (returns the input) instead of comparing the wrong thing.  Fields the
+    caller did not set are simply not forwarded."""
     monkeypatch.setattr(R, "_accepted_by_generate_preset", lambda: {"optimization_level", "target", "basis_gates", "coupling_map"})
     cfg = type("C", (), dict(target=None, basis_gates=BASIS, coupling_map=None, seed_transpiler=3))()
     g = R._GuardedRewrite(cfg, 1, **R.ParlineGuardInitPassManager._kwargs)
     g._inner()
-    assert set(g.nested_kwargs) == {"basis_gates", "coupling_map"}
+    assert set(g.nested_kwargs) == {"basis_gates", "coupling_map"} and g.dropped == ("seed_transpiler",)
+    cfg.seed_transpiler = None
+    g._inner()
+    assert g.dropped == ()
+
+
+HH = [[0, 1], [1, 2], [1, 4], [2, 3], [3, 5], [4, 7], [5, 8], [6, 7], [7, 10], [8, 9], [8, 11], [10, 12], [11, 14], [12, 13],
+      [12, 15], [13, 14], [14, 16], [15, 18], [16, 19], [17, 18], [18, 21], [19, 20], [19, 22], [21, 23], [22, 25], [23, 24],
+      [24, 25], [25, 26]]
+HH = HH + [[b, a] for a, b in HH]
+
+
+def _fmap(kind, n, ent, seed):
+    import random
+    from qiskit.circuit.library import PauliFeatureMap, ZZFeatureMap
+    fm = (PauliFeatureMap(n, reps=1, paulis=["Z", "ZZZ", "XY"], entanglement=ent) if kind == "pauli3"
+          else ZZFeatureMap(n, reps=1, entanglement=ent))
+    r = random.Random(seed)
+    qc = fm.assign_parameters([r.uniform(0.1, 3.0) for _ in fm.parameters])
+    return transpile(qc, basis_gates=["ccx", "cx", "cz", "swap", "h", "x", "y", "z", "s", "sdg", "t", "tdg", "p", "rz", "rx", "ry",
+                                      "sx", "sxdg", "u", "id"], optimization_level=0)
+
+
+def _heavy_hex_call(qc, init, seed):
+    return transpile(qc, coupling_map=HH, basis_gates=BASIS, optimization_level=3, seed_transpiler=seed, init_method=init)
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["plain", "kwargs_wrapper"])
+@pytest.mark.parametrize("kind,n,ent", [("pauli3", 8, "linear"), ("zz", 10, "full")])
+def test_guard_never_worse_than_stock_on_heavy_hex(monkeypatch, guards, kind, n, ent, wrapped):
+    """Regression for the second unseen set: fmap_pauli3_8q_r1_linear 38 -> 72..77 and fmap_zz_10q_r1_full 138 -> 156 came from
+    a harness wrapper ``def f(*a, **k)`` around generate_preset_pass_manager, which made the signature filter drop EVERY
+    keyword (target, seed) from the nested pipeline.  The guard must hold both with and without such a wrapper, through the
+    real transpile() call, and the outer result must be exactly the nested result it compared."""
+    if wrapped:
+        import qiskit.transpiler.preset_passmanagers as P
+        orig = P.generate_preset_pass_manager
+
+        def w(*a, **k):
+            k.pop("instruction_durations", None)
+            return orig(*a, **k)
+        monkeypatch.setattr(P, "generate_preset_pass_manager", w)
+    made, calls = guards
+    qc = _fmap(kind, n, ent, n + 1)
+    for seed in (0, 1, 2):
+        stock = _heavy_hex_call(qc, None, seed)
+        g = _heavy_hex_call(qc, "parline_guard", seed)
+        assert cz_count(g) <= cz_count(stock), (seed, cz_count(g), cz_count(stock))
+        gr = made[-1]
+        assert gr.counts is not None and gr.counts[0] == cz_count(stock)          # nested "stock" is the real stock result
+        assert cz_count(g) == min(gr.counts)                                      # outer result is the nested result compared
+        assert {"target", "seed_transpiler"} <= set(gr.nested_kwargs)
+        if gr.chosen == "input":
+            assert g == stock                                                     # declined: exactly the stock circuit
+
+
+def test_accepted_names_wrapper_means_everything():
+    import qiskit.transpiler.preset_passmanagers as P
+    orig = P.generate_preset_pass_manager
+    P.generate_preset_pass_manager = lambda *a, **k: orig(*a, **k)
+    try:
+        assert R._accepted_by_generate_preset() is None
+    finally:
+        P.generate_preset_pass_manager = orig
+    assert "target" in R._accepted_by_generate_preset()
 
 
 def test_qft_gate_circuit_still_works_through_guard():

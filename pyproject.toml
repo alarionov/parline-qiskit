@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "parline-qiskit"
-version = "0.2.0"
+version = "0.2.1"
 description = "Qiskit plugins from Parline: an exact Toffoli rewrite stage that runs before synthesis, and synthesis plugins for small MCX gates and modular adders"
 readme = "README.md"
 requires-python = ">=3.10"
