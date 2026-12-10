@@ -205,6 +205,35 @@ cheaper.
   skipped and the result falls back to a cheaper method's output, never to something worse than the input.
 - **Status.** New in this release and off unless asked for. The other init methods are unchanged.
 
+### Measured results for `parline_pauli`
+
+149 circuits that were generated and frozen before the greedy synthesiser was written and compiled once after its options were fixed
+(8 families: reversible arithmetic, QFT arithmetic and phase estimation, UCC chemistry, Hamiltonian simulation, Clifford+T with rotations,
+state preparation, walks and Grover, QAOA). Qiskit 2.6.3, level 3, basis `cz, rz, sx, x`, `seed_transpiler` set, two-qubit gates counted.
+Version 0.3.0 as released.
+
+| all-to-all, 149 circuits | stock | `parline_c2pp` | `parline_pauli` | tket, best of 6 |
+|---|---|---|---|---|
+| two-qubit gates | 31,838 | 29,629 | 23,246 | 22,290 |
+| below stock | | 6.9% | 27.0% | 30.0% |
+| better / equal / worse than stock | | 44 / 104 / 1 | 108 / 41 / 0 | |
+
+| heavy-hex, 149 circuits, 3 seeds | stock | `parline_c2pp` | `parline_pauli` |
+|---|---|---|---|
+| two-qubit gates, sum over seeds | 168,003 | 163,252 | 144,274 |
+| below stock | | 2.8% | 14.1% |
+| better / equal / worse than stock (447 runs) | | 99 / 297 / 51 | 292 / 155 / 0 |
+
+- "tket, best of 6" is the smallest result of six pytket pipelines (among them `FullPeepholeOptimise`, `CliffordSimp`, `GreedyPauliSimp`
+  and `PauliSquash`), each followed by the same Qiskit level 3 compile. It is a reference, not part of this package. Against it
+  `parline_pauli` is better on 46 circuits, equal on 43 and worse on 60. It is ahead in total on five of the eight families and clearly
+  behind on QFT arithmetic and phase estimation (5,410 against 4,108) and on UCC (1,248 against 1,120). tket was not run on heavy-hex.
+- Every output was checked against its input (exact unitary where the size allows, random states otherwise); none failed. Two
+  all-to-all outputs are equal up to a global phase only.
+- Compile time on these circuits, same process: the whole step took 110 s for the 149 all-to-all circuits. Stock level 3 is fast on small
+  circuits, so the ratio to stock is large (tens of times); see Cost above.
+- The options of the step were chosen on other circuits (337 tuning circuits), not on these.
+
 ## Synthesis plugins (since 0.1)
 
 - `mcx.parline`: X with 4 or 5 controls, when the gate has no spare qubit.

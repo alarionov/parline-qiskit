@@ -13,6 +13,10 @@ Notes
 - `parline_pauli` is slower to compile than the methods of 0.2.1.
 - The other init methods and the synthesis plugins are unchanged.
 
+Measured (Qiskit 2.6.3, level 3, two-qubit gates, 149 circuits not used for tuning)
+- All-to-all: 27.0% fewer than stock in total (`parline_c2pp`: 6.9%); 108 better, 41 equal, 0 worse.
+- Heavy-hex, 3 seeds: 14.1% fewer in total; 292 better, 155 equal, 0 worse of 447 runs.
+
 ## 0.2.1 (10 December 2026)
 
 Fixed
